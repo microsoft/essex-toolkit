@@ -74,6 +74,17 @@ class OpenAIEmbeddingsCacheAdapter(
         cached_result: dict[str, Any],
     ) -> OpenAIEmbeddingsOutput:
         """Get the model to validate the cached result."""
+        # The SDK accepts null token counts over HTTP but validates cached
+        # responses strictly. Fill only missing counts without mutating the cache.
+        usage = cached_result.get("usage")
+        if usage is None or isinstance(usage, dict):
+            counts = dict(usage or {})
+            if counts.get("prompt_tokens") is None:
+                counts["prompt_tokens"] = 0
+            if counts.get("total_tokens") is None:
+                counts["total_tokens"] = counts["prompt_tokens"]
+            cached_result = {**cached_result, "usage": counts}
+
         entry = OpenAICreateEmbeddingResponseModel.model_validate(cached_result)
         return OpenAIEmbeddingsOutput(
             raw_input=prompt,

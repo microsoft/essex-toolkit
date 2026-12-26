@@ -4,12 +4,14 @@
 
 from unittest.mock import ANY, Mock
 
+import pytest
 from fnllm.caching.file import FileCache
 from fnllm.events.base import LLMEvents
 from fnllm.openai.config import AzureOpenAIConfig
 from fnllm.openai.factories.embeddings import create_openai_embeddings_llm
 from fnllm.openai.llm.openai_embeddings_llm import OpenAIEmbeddingsLLMImpl
 from fnllm.openai.types.aliases import OpenAIEmbeddingModel, OpenAIEmbeddingUsageModel
+from fnllm.types.metrics import LLMUsageMetrics
 
 from fnllm_tests.unit.openai.llm.conftest import OpenAIEmbeddingsClientMock
 
@@ -117,6 +119,56 @@ async def test_embeddings_llm_with_global_model_config_overwrite(
         user="some_user",
         dimensions=4,
     )
+
+
+@pytest.mark.parametrize(
+    ("prompt_tokens", "total_tokens", "expected"),
+    [(None, None, 0), (None, 12, 0), (7, None, 7), (0, 0, 0)],
+)
+async def test_embeddings_with_nullable_usage(
+    embeddings_client_mock: OpenAIEmbeddingsClientMock,
+    file_cache: FileCache,
+    prompt_tokens: int | None,
+    total_tokens: int | None,
+    expected: int,
+):
+    # The SDK can return null counts from OpenAI-compatible endpoints.
+    usage = OpenAIEmbeddingUsageModel.model_construct(
+        prompt_tokens=prompt_tokens, total_tokens=total_tokens
+    )
+    client = embeddings_client_mock.mock_response(
+        data=[OpenAIEmbeddingModel(embedding=[0.1, 0.2], index=0, object="embedding")],
+        usage=usage,
+    )
+    # Rate-limit headers remain useful even when the usage counts are missing.
+    embeddings_client_mock.response_mock.return_value.headers.update({
+        "x-ratelimit-limit-tokens": "1000",
+        "x-ratelimit-remaining-tokens": "990",
+    })
+    llm = create_openai_embeddings_llm(
+        config=AzureOpenAIConfig(
+            api_version="api_version",
+            endpoint="endpoint",
+            model="mocked_model",
+            tokens_per_minute="auto",
+        ),
+        client=client,
+        cache=file_cache,
+    )
+
+    first = await llm("hello")
+    assert first.output.embeddings == [[0.1, 0.2]]
+    assert first.metrics.usage == LLMUsageMetrics(input_tokens=expected)
+    assert first.output.headers is not None
+    assert first.output.headers["x-ratelimit-remaining-tokens"] == "990"
+    assert first.output.raw_model.usage.prompt_tokens == prompt_tokens
+    assert first.output.raw_model.usage.total_tokens == total_tokens
+
+    cached = await llm("hello")
+    assert cached.cache_hit
+    assert cached.output.embeddings == first.output.embeddings
+    assert cached.metrics.usage == LLMUsageMetrics()
+    embeddings_client_mock.response_mock.assert_awaited_once()
 
 
 async def test_embeddings_llm_with_cache(
