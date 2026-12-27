@@ -130,17 +130,16 @@ class OpenAIEmbeddingsLLMImpl(
         result = result_raw.parse()
         headers = result_raw.headers
 
-        usage: LLMUsageMetrics | None = None
-        if result.usage:
-            usage = LLMUsageMetrics(
-                input_tokens=result.usage.prompt_tokens,
-            )
+        prompt_tokens = result.usage.prompt_tokens if result.usage is not None else None
+        usage = LLMUsageMetrics(
+            input_tokens=prompt_tokens if prompt_tokens is not None else 0
+        )
 
         return OpenAIEmbeddingsOutput(
             raw_input=prompt,
             raw_output=result.data,
             embeddings=[d.embedding for d in result.data],
-            usage=usage or LLMUsageMetrics(),
+            usage=usage,
             raw_model=result,
             headers=headers,
         )
